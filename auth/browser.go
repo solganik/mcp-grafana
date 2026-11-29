@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -86,6 +87,7 @@ func tryBrowserLogin(loginURL, domain, profileDir string) (string, error) {
 	defer timeoutCancel()
 
 	var sessionCookie string
+	apiUserURL := strings.TrimSuffix(loginURL, "/login") + "/api/user"
 
 	err := chromedp.Run(timeoutCtx,
 		chromedp.Navigate(loginURL),
@@ -108,6 +110,12 @@ func tryBrowserLogin(loginURL, domain, profileDir string) (string, error) {
 
 				for _, c := range cookies {
 					if c.Name == grafanaSessionName && matchesDomain(c.Domain, domain) {
+						// The login page and a persistent profile can both carry a
+						// grafana_session cookie that is not authenticated. Accept it
+						// only once the server confirms the session.
+						if !sessionIsAuthenticated(ctx, apiUserURL) {
+							continue
+						}
 						sessionCookie = c.Value
 						slog.Info("Session cookie captured", "domain", c.Domain)
 						return nil
@@ -127,6 +135,24 @@ func tryBrowserLogin(loginURL, domain, profileDir string) (string, error) {
 	}
 
 	return sessionCookie, nil
+}
+
+// sessionIsAuthenticated asks Grafana, from inside the browser that holds the
+// session, whether the current cookies authenticate a user. Running the request
+// in the page reuses the browser's own TLS trust and cookies.
+func sessionIsAuthenticated(ctx context.Context, apiUserURL string) bool {
+	var status int
+	script := fmt.Sprintf(
+		`fetch(%q, {credentials: "include"}).then(r => r.status).catch(() => 0)`,
+		apiUserURL,
+	)
+	err := chromedp.Evaluate(script, &status, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return p.WithAwaitPromise(true)
+	}).Do(ctx)
+	if err != nil {
+		return false
+	}
+	return status == 200
 }
 
 func chromeProfileDir() string {
