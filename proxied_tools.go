@@ -2,6 +2,7 @@ package mcpgrafana
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/grafana/grafana-openapi-client-go/client/datasources"
+
+	browserauth "github.com/grafana/mcp-grafana/auth"
 )
 
 const (
@@ -476,7 +479,13 @@ func (tm *ToolManager) InitializeAndRegisterServerTools(ctx context.Context) err
 	logger := tm.loggerFromCtx(ctx)
 
 	// Discover datasources with MCP support
-	discovered, err := discoverMCPDatasources(ctx, logger)
+	// Never open a login window for this background call: it runs before the MCP
+	// handshake, so a stale browser-auth session would pop a window on every start.
+	discovered, err := discoverMCPDatasources(browserauth.WithoutInteractiveLogin(ctx), logger)
+	if errors.Is(err, browserauth.ErrLoginRequired) {
+		logger.WarnContext(ctx, "skipping MCP datasource discovery: Grafana session expired, login deferred to the first tool call")
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("failed to discover MCP datasources: %w", err)
 	}

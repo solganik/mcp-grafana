@@ -2,12 +2,33 @@ package auth
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"sync"
 )
+
+// ErrLoginRequired is returned instead of opening a browser when the request
+// context was marked with WithoutInteractiveLogin and the session is missing or
+// expired.
+var ErrLoginRequired = errors.New("grafana session expired: browser login deferred until a tool needs it")
+
+type noInteractiveLoginKey struct{}
+
+// WithoutInteractiveLogin marks ctx so that requests made with it never open a
+// browser. Use it for background work such as startup discovery: the login then
+// happens lazily on the first request that really needs Grafana.
+func WithoutInteractiveLogin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noInteractiveLoginKey{}, true)
+}
+
+func interactiveLoginAllowed(ctx context.Context) bool {
+	v, _ := ctx.Value(noInteractiveLoginKey{}).(bool)
+	return !v
+}
 
 // SessionAuthTransport is an http.RoundTripper that injects a Grafana session
 // cookie into every request and automatically re-authenticates via browser
@@ -44,6 +65,9 @@ func (t *SessionAuthTransport) RoundTrip(req *http.Request) (*http.Response, err
 	cookie := t.getCookie()
 
 	if cookie == "" {
+		if !interactiveLoginAllowed(req.Context()) {
+			return nil, ErrLoginRequired
+		}
 		slog.Info("No session cookie available, triggering browser login")
 		if err := t.refreshSession(""); err != nil {
 			return nil, fmt.Errorf("browser login required but failed: %w", err)
@@ -58,8 +82,11 @@ func (t *SessionAuthTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		slog.Info("Session expired (401), triggering browser re-login")
 		_ = resp.Body.Close()
+		if !interactiveLoginAllowed(req.Context()) {
+			return nil, ErrLoginRequired
+		}
+		slog.Info("Session expired (401), triggering browser re-login")
 
 		if err := t.refreshSession(cookie); err != nil {
 			return nil, fmt.Errorf("session refresh failed: %w", err)

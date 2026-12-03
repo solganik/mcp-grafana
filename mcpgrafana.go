@@ -776,11 +776,6 @@ func BuildTransport(cfg *GrafanaConfig, base http.RoundTripper, opts ...Transpor
 		transport = browserauth.NewSessionAuthTransport(transport, cfg.URL, store)
 	}
 
-	if cfg.BrowserAuth {
-		store := browserauth.NewSessionStore()
-		transport = browserauth.NewSessionAuthTransport(transport, cfg.URL, store)
-	}
-
 	return transport, nil
 }
 
@@ -998,7 +993,9 @@ func doFetchPublicURL(ctx context.Context, cfg *GrafanaConfig) string {
 func doFetchFrontendSettings(ctx context.Context, cfg *GrafanaConfig) frontendSettings {
 	logger := cfg.LoggerOrDefault()
 	settingsURL := cfg.URL + "/api/frontend/settings"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, settingsURL, nil)
+	// Best-effort metadata: never open a browser login window just for this. With
+	// an expired browser-auth session the lookup is skipped and retried later.
+	req, err := http.NewRequestWithContext(browserauth.WithoutInteractiveLogin(ctx), http.MethodGet, settingsURL, nil)
 	if err != nil {
 		logger.Warn("Failed to create request for frontend settings", "error", err)
 		return frontendSettings{}
