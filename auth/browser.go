@@ -90,7 +90,15 @@ func tryBrowserLogin(loginURL, domain, profileDir string) (string, error) {
 	apiUserURL := strings.TrimSuffix(loginURL, "/login") + "/api/user"
 
 	err := chromedp.Run(timeoutCtx,
-		chromedp.Navigate(loginURL),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			// With a live IdP session /login redirects straight into SSO, which
+			// Chrome reports as ERR_ABORTED for the original navigation. That is
+			// progress, not failure: keep polling for the session cookie.
+			if err := chromedp.Navigate(loginURL).Do(ctx); err != nil && !isNavigationAborted(err) {
+				return err
+			}
+			return nil
+		}),
 		chromedp.ActionFunc(func(ctx context.Context) error {
 			slog.Info("Browser opened, waiting for SSO login to complete...")
 			for {
@@ -135,6 +143,10 @@ func tryBrowserLogin(loginURL, domain, profileDir string) (string, error) {
 	}
 
 	return sessionCookie, nil
+}
+
+func isNavigationAborted(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "net::ERR_ABORTED")
 }
 
 // sessionIsAuthenticated asks Grafana, from inside the browser that holds the
